@@ -1,0 +1,232 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Build Meshtastic firmware for the Heltec WiFi LoRa 32 V2 and publish it as
+# GitHub Releases. The build job runs on a self-hosted ARC runner scale set,
+# so this workflow must never gain a pull_request, pull_request_target,
+# issue_comment or workflow_run trigger: anyone could then run code on it.
+name: Build firmware
+
+on:
+  schedule:
+    # Daily. Upstream publishes an Alpha or Beta every few weeks; dev builds
+    # follow the default branch.
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Upstream ref to build (release tag, branch or commit). Empty = latest Alpha, Beta and dev.
+        type: string
+        default: ""
+      channel:
+        description: Limit to one channel (ignored when ref is set)
+        type: choice
+        options: [all, alpha, beta, dev]
+        default: all
+      envs:
+        description: PlatformIO envs, space separated. Empty = repository variable BUILD_ENVS, else both.
+        type: string
+        default: ""
+      force:
+        description: Rebuild even if the release has every asset or the same build failed before
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read # earlier runs, to skip builds that already failed
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      count: ${{ steps.plan.outputs.count }}
+    steps:
+      - name: Check repository variables
+        env:
+          BUILD_RUNNER: ${{ vars.BUILD_RUNNER }}
+        run: |
+          if [[ -z "$BUILD_RUNNER" ]]; then
+            echo "::error::Set the repository variable BUILD_RUNNER to the ARC runner scale set name"
+            exit 1
+          fi
+
+      - name: Checkout build scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Plan builds
+        id: plan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PLAN_REF: ${{ inputs.ref }}
+          PLAN_CHANNEL: ${{ inputs.channel }}
+          PLAN_ENVS: ${{ inputs.envs || vars.BUILD_ENVS }}
+          PLAN_FORCE: ${{ inputs.force }}
+        run: |
+          {
+            echo '```json'
+            python3 scripts/plan.py
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  build:
+    # plan.py matches this name to skip builds that already failed: keep in sync.
+    name: ${{ matrix.channel }} ${{ matrix.env }} ${{ matrix.tag }}
+    needs: plan
+    if: needs.plan.outputs.count != '0'
+    runs-on: ${{ vars.BUILD_RUNNER }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(vars.BUILD_MAX_PARALLEL || '2') }}
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      ENV_NAME: ${{ matrix.env }}
+      FW_SHA: ${{ matrix.sha }}
+      PLATFORMIO_SETTING_ENABLE_TELEMETRY: "0"
+      # The same settings upstream's build container sets in entrypoint.sh.
+      PLATFORMIO_SETTING_CHECK_PLATFORMIO_INTERVAL: "3650"
+      PLATFORMIO_SETTING_CHECK_PRUNE_SYSTEM_THRESHOLD: "10240"
+    steps:
+      - name: Checkout build scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: tools
+          persist-credentials: false
+
+      - name: Checkout meshtastic/firmware ${{ matrix.ref }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: meshtastic/firmware
+          ref: ${{ matrix.sha }}
+          path: firmware
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Check that the env exists in this ref
+        id: env
+        run: |
+          if tools/scripts/build.sh check-env firmware "$ENV_NAME"; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::env $ENV_NAME does not exist in meshtastic/firmware@$FW_SHA, skipped"
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The runner image has no Python; this one only runs the resolver.
+      - name: Bootstrap Python
+        if: steps.env.outputs.present == 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.x"
+
+      - name: Read upstream toolchain for this ref
+        if: steps.env.outputs.present == 'true'
+        id: toolchain
+        run: python tools/scripts/resolve_toolchain.py firmware esp32 "$RUNNER_TEMP/toolchain"
+
+      - name: Install system packages
+        if: steps.env.outputs.present == 'true' && vars.INSTALL_APT_PACKAGES != 'false'
+        env:
+          APT_PACKAGES: ${{ steps.toolchain.outputs.apt_packages }}
+        run: |
+          read -ra pkgs <<< "$APT_PACKAGES"
+          tools/scripts/install-apt.sh "${pkgs[@]}"
+
+      - name: Set up Python ${{ steps.toolchain.outputs.python_version }}
+        if: steps.env.outputs.present == 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ steps.toolchain.outputs.python_version }}
+
+      - name: Cache pip
+        if: steps.env.outputs.present == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.python_version }}-${{ hashFiles('firmware/platformio.ini') }}-${{ matrix.ref }}
+          restore-keys: |
+            pip-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.python_version }}-
+
+      - name: Cache PlatformIO
+        if: steps.env.outputs.present == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.platformio
+          key: pio-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('firmware/platformio.ini') }}-${{ matrix.ref }}
+          restore-keys: |
+            pio-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('firmware/platformio.ini') }}-
+            pio-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Install PlatformIO and Python requirements
+        if: steps.env.outputs.present == 'true'
+        env:
+          REQUIREMENTS: ${{ steps.toolchain.outputs.requirements }}
+          CONSTRAINTS: ${{ steps.toolchain.outputs.constraints }}
+        run: |
+          python -m pip install --upgrade pip
+          if [[ -n "$CONSTRAINTS" ]]; then
+            # Upstream exports these so pioarduino's own venv keeps the same pins.
+            echo "PIP_CONSTRAINT=$CONSTRAINTS" >> "$GITHUB_ENV"
+            echo "UV_CONSTRAINT=$CONSTRAINTS" >> "$GITHUB_ENV"
+            pip install -r "$REQUIREMENTS" -c "$CONSTRAINTS"
+          else
+            pip install -r "$REQUIREMENTS"
+          fi
+          pio --version
+
+      - name: Build
+        if: steps.env.outputs.present == 'true'
+        env:
+          OTA_URL: ${{ steps.toolchain.outputs.ota_url }}
+          TOOLCHAIN_SOURCE: ${{ steps.toolchain.outputs.source }}
+        run: tools/scripts/build.sh build firmware "$ENV_NAME" dist "$OTA_URL"
+
+      - name: Upload build output
+        if: steps.env.outputs.present == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # Only a hand-over to the release job, so keep it briefly.
+          name: fw-${{ matrix.tag }}-${{ matrix.env }}
+          path: dist/
+          retention-days: 1
+          if-no-files-found: error
+
+  release:
+    name: Release
+    needs: [plan, build]
+    # Publish what did build even when one env failed; the next run retries the rest.
+    if: always() && needs.plan.result == 'success' && needs.plan.outputs.count != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout build scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download build output
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: fw-*
+          path: artifacts
+
+      - name: Publish releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MATRIX: ${{ needs.plan.outputs.matrix }}
+        run: |
+          mkdir -p artifacts
+          python3 scripts/release.py artifacts
