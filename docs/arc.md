@@ -1,7 +1,10 @@
-# A dedicated ARC runner scale set for this repository
+# Optional: a dedicated ARC runner scale set for this repository
 
-The build job runs on a self-hosted [Actions Runner Controller][arc] (ARC)
-runner scale set. This repository is public, and GitHub warns against
+By default the build job runs on GitHub-hosted `ubuntu-latest`, which is free
+for public repositories. This page is for building on your own Kubernetes
+cluster instead, with a self-hosted [Actions Runner Controller][arc] (ARC)
+runner scale set: install it, then set the repository variable `BUILD_RUNNER`
+to the scale set name. This repository is public, and GitHub warns against
 self-hosted runners on public repositories: a workflow that runs untrusted
 code would run it on your cluster. The workflow side is covered in the
 README (no PR triggers on ARC jobs, read-only token, pinned actions). This page

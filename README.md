@@ -64,7 +64,8 @@ daily and on demand (`workflow_dispatch`, with optional `ref`, `channel`, `envs`
    incomplete. A build whose compile step already failed at the same tag is not
    retried until upstream moves on (or the run uses `force`). An empty matrix ends
    the run.
-2. **build** (self-hosted ARC runner, `runs-on: ${{ vars.BUILD_RUNNER }}`) checks out
+2. **build** (`runs-on: ${{ vars.BUILD_RUNNER }}`: GitHub-hosted `ubuntu-latest` by
+   default, or a self-hosted ARC runner scale set, see [docs/arc.md](docs/arc.md)) checks out
    `meshtastic/firmware` at the exact SHA with submodules, and skips with a warning
    if the env does not exist in that ref. It then reads that ref's own CI with
    [`scripts/resolve_toolchain.py`](scripts/resolve_toolchain.py). Upstream builds
@@ -94,31 +95,33 @@ scripts/build.sh build path/to/firmware heltec-v2_1 dist <ota-url from the resol
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `BUILD_RUNNER` | (required) | ARC runner scale set name for the build job |
+| `BUILD_RUNNER` | `ubuntu-latest` | runner for the build job: `ubuntu-latest`, or an ARC runner scale set name |
 | `BUILD_ENVS` | `heltec-v2_1 heltec-v2_0` | envs to build on schedule |
-| `BUILD_MAX_PARALLEL` | `2` | parallel build jobs; keep at or below the scale set's `maxRunners` |
-| `INSTALL_APT_PACKAGES` | `true` | set `false` to skip apt (see [docs/arc.md](docs/arc.md#hardening)) |
+| `BUILD_MAX_PARALLEL` | `2` | parallel build jobs; on ARC, keep at or below the scale set's `maxRunners` |
+| `INSTALL_APT_PACKAGES` | `true` | set `false` to skip apt on a hardened ARC runner (see [docs/arc.md](docs/arc.md#hardening)) |
 
 ## Security
 
-The repository is public and the build runs on self-hosted runners, so:
+The repository is public. The build runs on GitHub-hosted runners by default, which
+are free for public repositories and keep upstream code off your own machines. The
+rules below also hold if you move the build to self-hosted runners:
 
-- No workflow that uses the ARC runners has a `pull_request`, `pull_request_target`,
-  `issue_comment` or `workflow_run` trigger. The lint workflow, which does run on pull
-  requests, uses `ubuntu-latest` only.
+- The build workflow has no `pull_request`, `pull_request_target`, `issue_comment` or
+  `workflow_run` trigger. The lint workflow, which does run on pull requests, uses
+  `ubuntu-latest` only.
 - The workflow token is `contents: read`; only the release job, on a GitHub-hosted
   runner, gets `contents: write`. No PATs, no other secrets.
 - Every action is pinned to a commit SHA, with its version in a comment, and
   Dependabot updates them.
 - `workflow_dispatch` runs the workflow file of whichever branch it is started
-  from, so anyone with write access can run their own code on the runners.
-  Repository-level runners cannot be restricted to a branch: give write access
+  from, so anyone with write access can run their own code on the build runner.
+  On self-hosted runners, which cannot be restricted to a branch, give write access
   only to people you would give a shell on the runner.
 - The release job treats the build output as untrusted: it uploads only plain
   files named in the checksum files, from the artifact's own directory.
-- The runner scale set serves this repository only, in its own namespace, with no
-  Kubernetes permissions and a NetworkPolicy that allows the internet but not the
-  cluster or the LAN: see [docs/arc.md](docs/arc.md).
+- If you use ARC: a scale set that serves this repository only, in its own namespace,
+  with no Kubernetes permissions and a NetworkPolicy that allows the internet but not
+  the cluster or the LAN. See [docs/arc.md](docs/arc.md).
 
 ### Settings checklist
 
@@ -133,9 +136,10 @@ The repository is public and the build runs on self-hosted runners, so:
 
 Set by hand (no API, or outside GitHub):
 
-- [ ] Install the runner scale set as described in [docs/arc.md](docs/arc.md), and
-      check that its runner shows up under *Settings → Actions → Runners*
-- [ ] If the GitHub App behind ARC is installed on selected repositories only, add this one
+- [ ] Only if you build on ARC: install the runner scale set as described in
+      [docs/arc.md](docs/arc.md), check that its runner shows up under
+      *Settings → Actions → Runners*, and give the GitHub App behind ARC access to
+      this repository
 - [ ] *Settings → Actions → General → Artifact and log retention*: lower it (e.g. 7
       days) if you like; the build artifacts already expire after one day
 - [ ] Leave *immutable releases* off: when a release misses an env, a later run

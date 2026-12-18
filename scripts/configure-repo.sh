@@ -4,15 +4,17 @@
 # Apply the repository settings this project relies on, through the GitHub
 # API. Idempotent: run it again after changing anything here.
 #
-#   scripts/configure-repo.sh owner/name runner-scale-set-name
+#   scripts/configure-repo.sh owner/name [runner]
+#
+# runner: ubuntu-latest (default) or an ARC runner scale set name.
 #
 # Needs gh authenticated as a repository admin. Settings that the API cannot
 # change are listed in the README checklist.
 
 set -euo pipefail
 
-REPO=${1:?usage: $0 owner/name runner-scale-set-name}
-RUNNER=${2:?usage: $0 owner/name runner-scale-set-name}
+REPO=${1:?usage: $0 owner/name [runner]}
+RUNNER=${2:-ubuntu-latest}
 failed=0
 
 step() {

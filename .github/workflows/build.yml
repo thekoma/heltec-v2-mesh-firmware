@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Build Meshtastic firmware for the Heltec WiFi LoRa 32 V2 and publish it as
-# GitHub Releases. The build job runs on a self-hosted ARC runner scale set,
-# so this workflow must never gain a pull_request, pull_request_target,
-# issue_comment or workflow_run trigger: anyone could then run code on it.
+# GitHub Releases. The build job runs on vars.BUILD_RUNNER: GitHub-hosted
+# ubuntu-latest by default, or a self-hosted ARC runner scale set
+# (docs/arc.md). This workflow must never gain a pull_request,
+# pull_request_target, issue_comment or workflow_run trigger: on a
+# self-hosted runner anyone could then run code.
 name: Build firmware
 
 on:
@@ -50,15 +52,6 @@ jobs:
       matrix: ${{ steps.plan.outputs.matrix }}
       count: ${{ steps.plan.outputs.count }}
     steps:
-      - name: Check repository variables
-        env:
-          BUILD_RUNNER: ${{ vars.BUILD_RUNNER }}
-        run: |
-          if [[ -z "$BUILD_RUNNER" ]]; then
-            echo "::error::Set the repository variable BUILD_RUNNER to the ARC runner scale set name"
-            exit 1
-          fi
-
       - name: Checkout build scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -84,7 +77,7 @@ jobs:
     name: ${{ matrix.channel }} ${{ matrix.env }} ${{ matrix.tag }}
     needs: plan
     if: needs.plan.outputs.count != '0'
-    runs-on: ${{ vars.BUILD_RUNNER }}
+    runs-on: ${{ vars.BUILD_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -123,7 +116,7 @@ jobs:
             echo "present=false" >> "$GITHUB_OUTPUT"
           fi
 
-      # The runner image has no Python; this one only runs the resolver.
+      # The ARC runner image has no Python; this one only runs the resolver.
       - name: Bootstrap Python
         if: steps.env.outputs.present == 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
